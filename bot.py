@@ -58,7 +58,9 @@ def get(url, **kw):
 def load_log():
     try:
         with open(LOG_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+            # اگر داده‌ها لیست نبود، لیست خالی برگردان تا کد کرش نکند
+            return data if isinstance(data, list) else []
     except (FileNotFoundError, json.JSONDecodeError):
         return []
 
@@ -75,6 +77,9 @@ def norm(s):
 def is_dup(log, item_id, src_text):
     t = norm(src_text)
     for e in log:
+        # بررسی اینکه e حتما یک دیکشنری است تا خطای AttributeError رخ ندهد
+        if not isinstance(e, dict):
+            continue
         if e.get("id") == item_id:
             return True
         if SequenceMatcher(None, t, norm(e.get("src_title", ""))).ratio() > 0.9:
@@ -157,7 +162,7 @@ def faithful(out, source):
 # کتاب — Open Library (فقط عنوان/نویسنده/لینک تأییدشده)
 # ============================================================
 def find_book(subjects, log):
-    used = {e.get("book") for e in log if e.get("book")}
+    used = {e.get("book") for e in log if isinstance(e, dict) and e.get("book")}
     subs = list(subjects)
     random.shuffle(subs)
     for sub in subs:
