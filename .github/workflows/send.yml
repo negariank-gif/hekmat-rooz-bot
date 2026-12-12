@@ -26,6 +26,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          NCBI_API_KEY: ${{ secrets.NCBI_API_KEY }}
-        run: python bot.py
+        run: |
+          echo "Length of Token: ${#TELEGRAM_BOT_TOKEN}"
+          echo "Length of Channel ID: ${#TELEGRAM_CHANNEL_ID}"
+          python bot.py
