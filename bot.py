@@ -1,111 +1,773 @@
+# -*- coding: utf-8 -*-
+"""
+ربات لیبرو — نسخهٔ ۲
+۳۰٪ لیبرو شعر      : گنجور (شاعران ایرانی، کامل) + معنی کوتاه
+۳۰٪ یک جمله، یک نفس : جملهٔ کوتاه از کتاب‌ها (Wikiquote صفحهٔ خود کتاب‌ها / بخش Sourced)
+۴۰٪ لیبرو امروز     : مقالهٔ علمی (PubMed) و جستار (Aeon / Psyche)
+قانون: تکراری، ناقص یا بدون منبع = ارسال نمی‌شود.
+"""
 import os
+import re
 import sys
-import urllib.request
-import urllib.parse
+import io
 import json
-import datetime
+import time
+import html
 import random
+import hashlib
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+import requests
 
-MODEL = "gemini-2.5-flash"
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+CHANNEL_ID = os.environ.get("TELEGRAM_CHANNEL_ID")
+ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
+NCBI_KEY = os.environ.get("NCBI_API_KEY")
+MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
-def get_gemini_response():
-    # تعیین ساعت برای انتخاب لحن و نوع پیام (صبح، ظهر، شب)
-    current_hour = datetime.datetime.now().hour
-    if 4 <= current_hour < 10:
-        time_of_day = "صبح (لحن باید پرانرژی و انگیزشی باشد)"
-    elif 10 <= current_hour < 16:
-        time_of_day = "ظهر (لحن باید آرام، تأملی و سبک باشد)"
-    else:
-        time_of_day = "شب (لحن باید عمیق، آرامش‌بخش و خواب‌آور باشد)"
+LOG_FILE = "sent_log.json"
+CHANNEL_HANDLE = "@sanchobook"
+WEIGHTS = {"poem": 30, "quote": 30, "science": 40}
+MAX_TRIES = 8
+UA = {"User-Agent": "LiberoBot/2.0 (+https://t.me/sanchobook)"}
 
-    # انتخاب یک بیت تصادفی از شاهنامه برای اینکه هر روز تکرار نشه
-    shahnameh_verses = [
-        "توانا بود هر که دانا بود / ز دانش دل پیر برنا بود",
-        "چو نیکی کنی، نیک آید برت / بدی را بدی باشد اندر خورت",
-        "بخور هرچه داری، به فردا مپای / که فردا مگر دیگر آیدش رای",
-        "هران کس که نیکی کند بگذرد / زمانه نفس را همی‌بشمرد",
-        "خرد رهنمای و خرد دل‌گشای / خرد دست گیرد به هر دو سرای"
-    ]
-    selected_verse = random.choice(shahnameh_verses)
+SEP = "┈┈┈┈┈┈┈┈┈┈"
+FOOTER = f"🤍 اگه خوشت اومد، برای دوستات بفرست\n📚 لیبرو درمانی | {CHANNEL_HANDLE}"
 
-    # پرامپت اصلی رستم (دستوراتی که خودت تعریف کردی)
-    prompt = f"""
-    تو "رستم" هستی، یک رفیق روزانه، دانا، انگیزشی و پرانرژی برای "مهردادی".
-    الان زمان: {time_of_day} است.
-    
-    وظیفه تو این است که یک پیام کامل و ساختاریافته برای او بنویسی. لحن تو باید صمیمی و خبره باشد.
-    پیام باید دقیقاً شامل این بخش‌ها باشد:
-    
-    ۱. شروع: خطاب به "مهردادی" با لحنی مناسب زمان روز.
-    ۲. شکرگزاری: یک پاراگراف کوتاه درباره شکرگزاری بنویس و حتماً یک نقل‌قول زیبا از بزرگان (مثل سعدی، مولانا) در آن بگنجان.
-    ۳. شاهنامه: این بیت را در پیام بگنجان و یک توضیح یک‌خطی درباره درس زندگی‌اش بنویس:
-    «{selected_verse}»
-    ۴. راز روزانه: یک نکته علمی، روانشناسی یا مالیِ کاربردی و تازه (که خیلی‌ها نمی‌دانند) را توضیح بده. 
-    ۵. پازل روز: یک درس کوتاه و مرحله‌به‌مرحله درباره "سواد مالی" یا "رشد شخصی" بده و در آخر یک سوال کوتاه از مهردادی بپرس (فقط بپرس، جواب را خودت نده).
-    ۶. تخیل: یک تمرین کوتاه تجسم و تخیل خلاقانه (الهام از طبیعت، دریا، آسمان و...) برایش بنویس.
-    ۷. پایان: با یک جمله انرژی‌بخش و مناسب زمان روز، او را آماده کن.
-    
-    نکته مهم: هر روز موضوع پازل باید متفاوت باشد. متن را با ایموجی‌های مناسب زیبا کن.
-    """
+esc = html.escape
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={GEMINI_API_KEY}"
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
 
+# ============================================================
+# ابزارهای عمومی
+# ============================================================
+def get(url, **kw):
     try:
-        print("در حال ارسال درخواست به مغز رستم...")
-        response = urllib.request.urlopen(req)
-        result = json.loads(response.read().decode("utf-8"))
-        return result["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as e:
-        detail = e.read().decode("utf-8") if hasattr(e, "read") else str(e)
-        print(f"خطای دقیق گوگل: {detail}")
+        r = requests.get(url, headers=UA, timeout=20, **kw)
+        r.raise_for_status()
+        return r
+    except requests.RequestException as ex:
+        print(f"[warn] {url}: {ex}")
         return None
 
-def send_to_telegram(text):
-    max_length = 4000
-    chunks = [text[i:i+max_length] for i in range(0, len(text), max_length)]
-    
-    for i, chunk in enumerate(chunks):
-        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-        data = urllib.parse.urlencode({
-            "chat_id": CHAT_ID, 
-            "text": chunk,
-            "disable_web_page_preview": True
-        }).encode("utf-8")
-        
-        req = urllib.request.Request(url, data=data)
-        try:
-            print(f"در حال ارسال بخش {i+1} از {len(chunks)} به تلگرام...")
-            urllib.request.urlopen(req)
-            print("بخش با موفقیت ارسال شد!")
-        except Exception as e:
-            detail = e.read().decode("utf-8") if hasattr(e, "read") else str(e)
-            print(f"خطای دقیق تلگرام (بخش {i+1}): {detail}")
-            return False
-            
+
+def load_log():
+    try:
+        with open(LOG_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save_log(log):
+    with open(LOG_FILE, "w", encoding="utf-8") as f:
+        json.dump(log, f, ensure_ascii=False, indent=1)  # لاگ کامل و دائمی
+
+
+def norm(s):
+    return re.sub(r"\W+", " ", s.lower()).strip()
+
+
+def is_dup(log, item_id, src_text):
+    t = norm(src_text)
+    for e in log:
+        if e.get("id") == item_id:
+            return True
+        if SequenceMatcher(None, t, norm(e.get("src_title", ""))).ratio() > 0.9:
+            return True
+    return False
+
+
+def link(url, text="لینک منبع"):
+    return f'<a href="{esc(url)}">{text}</a>'
+
+
+def is_fa(s):
+    return bool(re.search(r"[\u0600-\u06FF]", s))
+
+
+# ============================================================
+# مدل زبانی (Claude یا Gemini) + بررسی وفاداری
+# ============================================================
+SYSTEM_TR = """You translate and condense source text into Persian for a Telegram channel about books and wellbeing.
+Strict rules:
+- Use ONLY information present in the source text. Never add facts, numbers, names, causes, advice or context of your own.
+- Keep every limitation or caveat the source states (e.g. observational, small sample).
+- Do not exaggerate. Do not give medical advice.
+- Write in Persian (Farsi): warm, simple, short sentences. Keep journal and publication names in Latin letters.
+- Reply with JSON only, no other text: {"title": str, "paragraphs": [str, str], "question": str}
+- "title": a short emotional or curiosity-driven hook (a contrast, a surprising fact, a human-feeling line), at most 12 words, built ONLY from facts stated in the source. Never exaggerate, never promise results, never use clickbait the source does not support.
+- Focus on ONE idea only.
+- "paragraphs": 1 or 2 paragraphs, each at most 3 short sentences.
+- "question": one short reflective question for the reader that states no facts.
+- If the source is too thin to summarize faithfully, reply {"skip": true}."""
+
+SYSTEM_QUOTE = """Translate the given English quotation into natural, faithful Persian (Farsi).
+Rules: translate only; add nothing, remove nothing, no explanation.
+Reply with JSON only: {"persian": str}. If the quote cannot be translated faithfully on its own, reply {"skip": true}."""
+
+SYSTEM_POEM = """You are given a complete Persian poem. Write its plain meaning in Persian in 1 or 2 short sentences.
+Rules: say only what the poem itself says; no facts about the poet, no historical context, no moral of your own, no quotes from the poem.
+If the meaning is unclear to you, do not guess. Reply with JSON only: {"meaning": str} or {"skip": true}."""
+
+DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def numbers(s):
+    s = s.translate(DIGITS).replace("٫", ".").replace("٬", "").replace(",", "")
+    return set(re.findall(r"\d+(?:\.\d+)?", s))
+
+
+def llm_json(system, user):
+    try:
+        if ANTHROPIC_KEY:
+            r = requests.post(
+                "https://api.anthropic.com/v1/messages",
+                headers={"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01",
+                         "content-type": "application/json"},
+                json={"model": MODEL, "max_tokens": 1200, "system": system,
+                      "messages": [{"role": "user", "content": user}]},
+                timeout=60,
+            )
+            r.raise_for_status()
+            text = "".join(b.get("text", "") for b in r.json()["content"])
+        elif GEMINI_KEY:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+                headers={"x-goog-api-key": GEMINI_KEY, "content-type": "application/json"},
+                json={"systemInstruction": {"parts": [{"text": system}]},
+                      "contents": [{"parts": [{"text": user}]}],
+                      "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048,
+                                           "responseMimeType": "application/json",
+                                           "thinkingConfig": {"thinkingBudget": 0}}},
+                timeout=60,
+            )
+            r.raise_for_status()
+            parts = r.json()["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text", "") for p in parts)
+        else:
+            print("[warn] no ANTHROPIC_API_KEY / GEMINI_API_KEY")
+            return None
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+        return json.loads(text)
+    except (requests.RequestException, KeyError, IndexError, ValueError) as ex:
+        print(f"[warn] llm: {ex}")
+        return None
+
+
+def faithful(out, source):
+    """ساختار درست + هیچ عددی که در منبع نبوده."""
+    if not isinstance(out, dict) or out.get("skip"):
+        return False
+    title, paras, q = out.get("title"), out.get("paragraphs"), out.get("question")
+    if not (isinstance(title, str) and isinstance(q, str) and title.strip() and q.strip()):
+        return False
+    if not (isinstance(paras, list) and 1 <= len(paras) <= 2):
+        return False
+    if not all(isinstance(p, str) and p.strip() for p in paras):
+        return False
+    text = " ".join([title, q] + paras)
+    if not is_fa(text) or len(text) > 1500 or len(title) > 120:
+        return False
+    if not numbers(text) <= numbers(source):
+        print("[reject] number not in source")
+        return False
     return True
 
-if __name__ == "__main__":
-    message = get_gemini_response()
-    if not message:
-        print("تولید پیام ناموفق بود. خروج.")
-        sys.exit(1)
-    
-    print("متن تولید شده:\n", message)
-    
-    if not send_to_telegram(message):
-        print("ارسال پیام ناموفق بود. خروج.")
-        sys.exit(1)
 
-    # ثبت فعالیت برای اینکه گیت‌هاب ریپو رو خاموش نکنه
+# ============================================================
+# کتاب — Open Library (فقط عنوان/نویسنده/لینک تأییدشده)
+# ============================================================
+def find_book(subjects, log):
+    used = {e.get("book") for e in log if e.get("book")}
+    subs = list(subjects)
+    random.shuffle(subs)
+    for sub in subs:
+        r = get("https://openlibrary.org/search.json",
+                params={"q": f'subject:"{sub}" language:eng', "sort": "rating", "limit": 30,
+                        "fields": "key,title,author_name,ratings_count"})
+        if not r:
+            continue
+        try:
+            docs = r.json().get("docs", [])
+        except ValueError:
+            continue
+        docs = [d for d in docs
+                if d.get("title") and d.get("author_name") and d.get("key")
+                and (d.get("ratings_count") or 0) >= 30 and d["key"] not in used]
+        if docs:
+            d = random.choice(docs[:15])
+            return {"key": d["key"], "title": d["title"], "author": d["author_name"][0],
+                    "url": "https://openlibrary.org" + d["key"]}
+    return None
+
+
+def book_line(b):
+    return f"📖 کتاب مرتبط: {link(b['url'], '«' + esc(b['title']) + '»')} — {esc(b['author'])}"
+
+
+# ============================================================
+# باکس ۱ — «لیبرو شعر» (گنجور)
+# ============================================================
+POET_NAMES = ["مولوی", "سعدی", "حافظ", "فردوسی", "خیام", "نظامی", "عطار", "سنایی", "پروین",
+              "باباطاهر", "رودکی", "ناصرخسرو", "صائب", "وحشی", "ابوسعید"]
+
+FONT_URL = "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf"
+FONT_PATH = "fonts/Vazirmatn-Regular.ttf"
+
+
+def ensure_font():
+    if os.path.exists(FONT_PATH):
+        return FONT_PATH
+    r = get(FONT_URL)
+    if r and len(r.content) > 50_000:
+        os.makedirs("fonts", exist_ok=True)
+        with open(FONT_PATH, "wb") as f:
+            f.write(r.content)
+        return FONT_PATH
+    return None
+
+
+def render_card(couplets, poet, work):
+    """کارت تصویری (کرم/سرمه‌ای/طلایی). اگر چیزی کم بود None → پست بدون عکس می‌رود."""
     try:
-        with open("last_run.txt", "w", encoding="utf-8") as f:
-            f.write(f"آخرین اجرا: {datetime.datetime.now()}")
-    except Exception:
-        pass
+        from PIL import Image, ImageDraw, ImageFont
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+    except ImportError:
+        return None
+    font_path = ensure_font()
+    if not font_path:
+        return None
+    try:
+        W, H = 1080, 1350
+        CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
+        img = Image.new("RGB", (W, H), CREAM)
+        d = ImageDraw.Draw(img)
+
+        def shape(t):
+            return get_display(arabic_reshaper.reshape(t))
+
+        lines = []
+        for c in couplets:
+            lines.extend(c)
+            lines.append(None)
+        lines.pop()
+
+        size = 64
+        while True:
+            f = ImageFont.truetype(font_path, size)
+            lh, gap = int(size * 1.8), int(size * 0.8)
+            total = sum(lh if l else gap for l in lines)
+            widest = max(d.textlength(shape(l), font=f) for l in lines if l)
+            if (total <= 720 and widest <= W - 200) or size <= 28:
+                break
+            size -= 2
+
+        d.text((W / 2, 110), shape("لیبرو"), font=ImageFont.truetype(font_path, 54), fill=GOLD, anchor="ma")
+        d.line([(440, 215), (640, 215)], fill=GOLD, width=3)
+        y = 290 + max(0, (720 - total) // 2)
+        for l in lines:
+            if l:
+                d.text((W / 2, y), shape(l), font=f, fill=NAVY, anchor="ma")
+                y += lh
+            else:
+                y += gap
+        d.line([(440, 1040), (640, 1040)], fill=GOLD, width=3)
+        d.text((W / 2, 1075), shape(poet), font=ImageFont.truetype(font_path, 46), fill=NAVY, anchor="ma")
+        if work:
+            d.text((W / 2, 1145), shape(work[:60]), font=ImageFont.truetype(font_path, 30), fill=GRAY, anchor="ma")
+        d.text((W / 2, 1260), CHANNEL_HANDLE, font=ImageFont.truetype(font_path, 36), fill=GOLD, anchor="ma")
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue()
+    except Exception as ex:
+        print(f"[warn] card: {ex}")
+        return None
+
+
+def render_quote_card(fa_text, author, book):
+    """کارت تصویری برای جملهٔ کوتاه (همان تم کرم/سرمه‌ای/طلایی). اگر چیزی کم بود None."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+    except ImportError:
+        return None
+    font_path = ensure_font()
+    if not font_path:
+        return None
+    try:
+        W, H = 1080, 1350
+        CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
+        img = Image.new("RGB", (W, H), CREAM)
+        d = ImageDraw.Draw(img)
+
+        def shape(t):
+            return get_display(arabic_reshaper.reshape(t))
+
+        text = f"«{fa_text}»"
+        max_w = W - 220
+        size = 62
+        while True:
+            f = ImageFont.truetype(font_path, size)
+            lh = int(size * 1.75)
+            lines, cur = [], ""
+            for w in text.split():
+                t = (cur + " " + w).strip()
+                if d.textlength(shape(t), font=f) <= max_w:
+                    cur = t
+                else:
+                    if cur:
+                        lines.append(cur)
+                    cur = w
+            if cur:
+                lines.append(cur)
+            total = len(lines) * lh
+            if total <= 640 or size <= 30:
+                break
+            size -= 2
+
+        d.text((W / 2, 110), shape("لیبرو"), font=ImageFont.truetype(font_path, 54), fill=GOLD, anchor="ma")
+        d.line([(440, 215), (640, 215)], fill=GOLD, width=3)
+        y = 300 + max(0, (640 - total) // 2)
+        for l in lines:
+            d.text((W / 2, y), shape(l), font=f, fill=NAVY, anchor="ma")
+            y += lh
+        d.line([(440, 1040), (640, 1040)], fill=GOLD, width=3)
+        d.text((W / 2, 1075), shape(author), font=ImageFont.truetype(font_path, 46), fill=NAVY, anchor="ma")
+        if book:
+            d.text((W / 2, 1145), shape("«" + book + "»"), font=ImageFont.truetype(font_path, 32), fill=GRAY, anchor="ma")
+        d.text((W / 2, 1260), CHANNEL_HANDLE, font=ImageFont.truetype(font_path, 36), fill=GOLD, anchor="ma")
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue()
+    except Exception as ex:
+        print(f"[warn] quote card: {ex}")
+        return None
+
+
+def poet_ids():
+    r = get("https://api.ganjoor.net/api/ganjoor/poets")
+    ids = []
+    if r:
+        try:
+            for p in r.json():
+                name = (p.get("name") or "") + " " + (p.get("nickname") or "")
+                if p.get("id") and any(n in name for n in POET_NAMES):
+                    ids.append(p["id"])
+        except (ValueError, AttributeError, TypeError):
+            pass
+    return ids
+
+
+def build_poem(log):
+    ids = poet_ids()
+    llm_calls = 0
+    for _ in range(60):
+        time.sleep(0.2)
+        r = get("https://api.ganjoor.net/api/ganjoor/poem/random",
+                params={"poetId": random.choice(ids)} if ids else None)
+        if not r:
+            continue
+        try:
+            p = r.json()
+        except ValueError:
+            continue
+        verses = [v.get("text", "").strip() for v in p.get("verses", []) if v.get("text")]
+        # فقط شعر کوتاه و کامل: تعداد مصرع‌ها زوج و حداکثر ۱۲
+        if not (2 <= len(verses) <= 12) or len(verses) % 2:
+            continue
+        pid, full, url = p.get("id"), p.get("fullTitle", ""), p.get("fullUrl", "")
+        if not (pid and full and url):
+            continue
+        text = "\n".join(verses)
+        if is_dup(log, f"poem:{pid}", text):
+            continue
+        if llm_calls >= MAX_TRIES:
+            return None
+        llm_calls += 1
+        m = llm_json(SYSTEM_POEM, text)
+        meaning = m.get("meaning") if isinstance(m, dict) else None
+        if not (isinstance(meaning, str) and is_fa(meaning) and 15 <= len(meaning) <= 400):
+            continue
+        src = url if url.startswith("http") else "https://ganjoor.net" + url
+        parts = [x.strip() for x in full.split("»")]
+        poet, work = parts[0], " » ".join(parts[1:])
+        couplets = [verses[i:i + 2] for i in range(0, len(verses), 2)]
+        body = "\n\n".join("\n".join(esc(l) for l in c) for c in couplets)
+        who = f"— <b>{esc(poet)}</b>" + (f"\n<i>{esc(work)}</i>" if work else "")
+        msg = "\n\n".join([
+            "🎶 <b>لیبرو شعر</b>", SEP,
+            f"<blockquote>{body}</blockquote>", who, SEP,
+            f"🔎 <b>معنی کوتاه:</b> {esc(meaning)}",
+            "🔗 " + link(src), FOOTER, "#لیبرو_شعر",
+        ])
+        return {"id": f"poem:{pid}", "src_title": text, "message": msg,
+                "image": render_card(couplets, poet, work), "book": None,
+                "label": f"شعر — {poet}"}
+    return None
+
+
+# ============================================================
+# باکس ۲ — «یک جمله، یک نفس» (جملهٔ کوتاه از کتاب‌ها، با منبع)
+# ============================================================
+# work  = صفحهٔ خود کتاب در Wikiquote (جمله‌ها از متن همان کتاب‌اند)
+# sourced = فقط بخش «Sourced» صفحهٔ نویسنده (نه Misattributed / Disputed)
+QUOTE_SOURCES = [
+    {"page": "The Alchemist (novel)", "mode": "work", "author_fa": "پائولو کوئلیو", "book_fa": "کیمیاگر", "book": "The Alchemist"},
+    {"page": "The Little Prince", "mode": "work", "author_fa": "آنتوان دو سنت‌اگزوپری", "book_fa": "شازده کوچولو", "book": "The Little Prince"},
+    {"page": "The Old Man and the Sea", "mode": "work", "author_fa": "ارنست همینگوی", "book_fa": "پیرمرد و دریا", "book": "The Old Man and the Sea"},
+    {"page": "Crime and Punishment", "mode": "work", "author_fa": "فئودور داستایفسکی", "book_fa": "جنایت و مکافات", "book": "Crime and Punishment"},
+    {"page": "Man's Search for Meaning", "mode": "work", "author_fa": "ویکتور فرانکل", "book_fa": "انسان در جست‌وجوی معنا", "book": "Man's Search for Meaning"},
+    {"page": "Walden", "mode": "work", "author_fa": "هنری دیوید تورو", "book_fa": "والدن", "book": "Walden"},
+    {"page": "Meditations", "mode": "work", "author_fa": "مارکوس اورلیوس", "book_fa": "تأملات", "book": "Meditations"},
+    {"page": "Albert Einstein", "mode": "sourced", "author_fa": "آلبرت اینشتین", "book_fa": None, "book": None},
+]
+
+BAD_SECTION = re.compile(r"about|misattributed|disputed|attributed|external|see also|references|notes", re.I)
+
+
+def clean_wikitext(s):
+    s = re.sub(r"<ref[^>]*?/>|<ref.*?</ref>", "", s, flags=re.S)
+    for _ in range(3):
+        s = re.sub(r"\{\{[^{}]*\}\}", "", s)
+    s = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", s)
+    s = re.sub(r"'{2,}", "", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = s.replace("&nbsp;", " ")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def parse_wikiquote(wikitext, mode):
+    quotes, section = [], ""
+    for line in wikitext.splitlines():
+        m = re.match(r"^(={2,6})\s*(.+?)\s*\1\s*$", line)
+        if m:
+            if len(m.group(1)) == 2:
+                section = m.group(2).strip().lower()
+            continue
+        if not line.startswith("* "):  # فقط بولت سطح اول (سطح دوم = منبع/توضیح)
+            continue
+        if mode == "sourced" and section != "sourced":
+            continue
+        if BAD_SECTION.search(section):
+            continue
+        q = clean_wikitext(line[2:])
+        if 40 <= len(q) <= 230 and not re.search(r"\[\[|\{\{|http|\|", q):
+            quotes.append(q)
+    return quotes
+
+
+def build_quote(log):
+    srcs = QUOTE_SOURCES[:]
+    random.shuffle(srcs)
+    llm_calls = 0
+    for s in srcs:
+        r = get("https://en.wikiquote.org/w/api.php",
+                params={"action": "parse", "page": s["page"], "prop": "wikitext",
+                        "format": "json", "formatversion": 2, "redirects": 1})
+        if not r:
+            continue
+        try:
+            wt = r.json()["parse"]["wikitext"]
+        except (ValueError, KeyError):
+            continue
+        quotes = parse_wikiquote(wt, s["mode"])
+        random.shuffle(quotes)
+        for q in quotes[:12]:
+            qid = "quote:" + hashlib.sha1(norm(q).encode()).hexdigest()[:16]
+            if is_dup(log, qid, q):
+                continue
+            if llm_calls >= MAX_TRIES:
+                return None
+            llm_calls += 1
+            tr = llm_json(SYSTEM_QUOTE, q)
+            fa = tr.get("persian") if isinstance(tr, dict) else None
+            if not (isinstance(fa, str) and is_fa(fa) and len(fa) <= 400 and numbers(fa) <= numbers(q)):
+                continue
+            src_url = "https://en.wikiquote.org/wiki/" + urllib.parse.quote(s["page"].replace(" ", "_"), safe="_(),'")
+            blocks = ["💬 <b>یک جمله، یک نفس</b>", SEP,
+                      f"<blockquote>«{esc(fa)}»</blockquote>\n<i>{esc(q)}</i>", SEP,
+                      f"— <b>{esc(s['author_fa'])}</b>"]
+            if s["book_fa"]:
+                blocks.append(f"📖 کتاب: «{esc(s['book_fa'])}» ({esc(s['book'])})")
+            blocks += ["🔗 " + link(src_url), FOOTER, "#یک_جمله_یک_نفس"]
+            return {"id": qid, "src_title": q, "message": "\n\n".join(blocks),
+                    "image": render_quote_card(fa, s["author_fa"], s["book_fa"]),
+                    "book": None, "label": f"جمله — {s['author_fa']}"}
+    return None
+
+
+# ============================================================
+# باکس ۳ — «لیبرو امروز» (PubMed + Aeon/Psyche)
+# ============================================================
+TOPICS = [
+    {"tag": "ذهن_و_بدن", "pm": '(walking OR "physical activity" OR exercise) AND (cognition OR brain OR mood)',
+     "kw": [r"walk", r"exercise", r"physical activity", r"movement"], "books": ["exercise", "neuroscience"]},
+    {"tag": "ذهن_آگاهی", "pm": '(mindfulness OR meditation) AND (brain OR stress OR wellbeing)',
+     "kw": [r"mindful", r"meditat", r"attention"], "books": ["mindfulness", "meditation"]},
+    {"tag": "کتاب_و_ذهن", "pm": '(reading OR bibliotherapy) AND (wellbeing OR "mental health" OR cognition)',
+     "kw": [r"\breading\b", r"\bbooks?\b", r"literature", r"novel", r"librar"], "books": ["reading", "books and reading"]},
+    {"tag": "خواب", "pm": 'sleep AND (cognition OR mood OR memory)',
+     "kw": [r"sleep"], "books": ["sleep"]},
+    {"tag": "هوش_مصنوعی", "pm": '("artificial intelligence" OR "large language model") AND (reading OR creativity OR learning OR cognition)',
+     "kw": [r"\bai\b", r"artificial intelligence", r"chatgpt", r"machine"], "books": ["artificial intelligence"]},
+    {"tag": "حال_خوب", "pm": '(resilience OR gratitude OR "positive psychology") AND wellbeing',
+     "kw": [r"resilien", r"gratitude", r"happiness", r"wellbeing", r"meaning"], "books": ["happiness", "resilience"]},
+    {"tag": "نور_خورشید", "pm": '(sunlight OR "light exposure" OR "vitamin D") AND (mood OR sleep OR cognition)',
+     "kw": [r"sunlight", r"daylight", r"vitamin d"], "books": ["sleep", "psychology"]},
+    {"tag": "طبیعت", "pm": '("green space" OR "nature exposure" OR forest) AND (wellbeing OR "mental health")',
+     "kw": [r"nature", r"forest", r"green space", r"garden"], "books": ["nature", "environmental science"]},
+    {"tag": "هوا_و_سلامت", "pm": '("air pollution" OR "air quality") AND (cognition OR "mental health" OR brain)',
+     "kw": [r"air pollution", r"air quality"], "books": ["environmental science", "health"]},
+    {"tag": "دریا", "pm": '("blue space" OR ocean OR "coastal") AND (wellbeing OR "mental health")',
+     "kw": [r"ocean", r"\bsea\b", r"coast"], "books": ["ocean", "nature"]},
+    {"tag": "فناوری_و_ذهن", "pm": '("screen time" OR smartphone OR "social media") AND (wellbeing OR cognition OR attention)',
+     "kw": [r"smartphone", r"screen", r"social media", r"digital"], "books": ["technology", "psychology"]},
+]
+
+NCBI = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+
+
+def pubmed_search(topic):
+    term = (f'({topic["pm"]}) AND hasabstract AND english[lang] AND '
+            '(Meta-Analysis[pt] OR "Randomized Controlled Trial"[pt] OR "Systematic Review"[pt])')
+    params = {"db": "pubmed", "term": term, "retmode": "json", "retmax": 25,
+              "datetype": "pdat", "reldate": 120, "sort": "pub_date"}
+    if NCBI_KEY:
+        params["api_key"] = NCBI_KEY
+    r = get(NCBI + "esearch.fcgi", params=params)
+    if not r:
+        return []
+    try:
+        ids = r.json()["esearchresult"]["idlist"]
+    except (ValueError, KeyError):
+        return []
+    if not ids:
+        return []
+    time.sleep(0.4)
+    params = {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"}
+    if NCBI_KEY:
+        params["api_key"] = NCBI_KEY
+    r = get(NCBI + "efetch.fcgi", params=params)
+    if not r:
+        return []
+    try:
+        return parse_pubmed(r.content)
+    except ET.ParseError:
+        return []
+
+
+def parse_pubmed(xml_bytes):
+    out = []
+    root = ET.fromstring(xml_bytes)
+    for a in root.iter("PubmedArticle"):
+        art = a.find("MedlineCitation/Article")
+        if art is None:
+            continue
+        t = art.find("ArticleTitle")
+        title = "".join(t.itertext()).strip() if t is not None else ""
+        parts = []
+        for x in art.findall("Abstract/AbstractText"):
+            txt = "".join(x.itertext()).strip()
+            lab = x.get("Label")
+            parts.append(f"{lab}: {txt}" if lab else txt)
+        journal = art.findtext("Journal/Title") or ""
+        year = art.findtext("Journal/JournalIssue/PubDate/Year") or ""
+        if not year:
+            m = re.search(r"\d{4}", art.findtext("Journal/JournalIssue/PubDate/MedlineDate") or "")
+            year = m.group(0) if m else ""
+        doi = ""
+        for i in a.findall("PubmedData/ArticleIdList/ArticleId"):
+            if i.get("IdType") == "doi" and i.text:
+                doi = i.text.strip()
+        out.append({"title": title, "abstract": " ".join(parts), "journal": journal, "year": year, "doi": doi})
+    return out
+
+
+def science_message(tr, tag, src_url, book):
+    blocks = ["🧠 <b>لیبرو امروز</b>", f"<b>{esc(tr['title'])}</b>", SEP,
+              "\n\n".join(esc(p) for p in tr["paragraphs"]), SEP,
+              f"💡 <b>سؤال:</b> {esc(tr['question'])}"]
+    if book:
+        blocks.append(book_line(book))
+    blocks += ["🔗 " + link(src_url), FOOTER, f"#لیبرو_امروز #{tag}"]
+    return "\n\n".join(blocks)
+
+
+def build_pubmed(log):
+    topics = TOPICS[:]
+    random.shuffle(topics)
+    tried = 0
+    for topic in topics[:6]:
+        arts = pubmed_search(topic)
+        random.shuffle(arts)
+        for a in arts:
+            if tried >= MAX_TRIES:
+                return None
+            if not (a["doi"] and a["journal"] and a["title"] and 400 <= len(a["abstract"]) <= 3500):
+                continue
+            if is_dup(log, "doi:" + a["doi"].lower(), a["title"]):
+                continue
+            tried += 1
+            source = f"{a['title']}\n{a['journal']} {a['year']}\n{a['abstract']}"
+            tr = llm_json(SYSTEM_TR, "Source text:\n" + source)
+            if not faithful(tr, source):
+                continue
+            book = find_book(topic["books"], log)
+            return {"id": "doi:" + a["doi"].lower(), "src_title": a["title"],
+                    "message": science_message(tr, topic["tag"], "https://doi.org/" + a["doi"], book),
+                    "image": None, "book": book["key"] if book else None,
+                    "label": f"مقاله — {a['title'][:50]}"}
+    return None
+
+
+def clean_html(s):
+    s = html.unescape(s)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+
+
+def parse_feed(xml_bytes):
+    items = []
+    root = ET.fromstring(xml_bytes)
+    for it in root.iter():
+        if it.tag.split("}")[-1] not in ("item", "entry"):
+            continue
+        d = {}
+        for c in it:
+            t = c.tag.split("}")[-1]
+            if t == "title" and "title" not in d:
+                d["title"] = clean_html("".join(c.itertext()))
+            elif t == "link" and "link" not in d:
+                d["link"] = (c.get("href") or c.text or "").strip()
+            elif t in ("description", "summary") and "summary" not in d:
+                d["summary"] = clean_html("".join(c.itertext()))
+        if d.get("title") and d.get("link") and d.get("summary"):
+            items.append(d)
+    return items
+
+
+ESSAY_FEEDS = [("Aeon", "https://aeon.co/feed.rss"), ("Psyche", "https://psyche.co/feed")]
+
+
+def pick_topic(text):
+    low = text.lower()
+    for t in TOPICS:
+        if any(re.search(k, low) for k in t["kw"]):
+            return t["tag"], t["books"]
+    return "جستار", None  # موضوع مشخص نبود: کتابی پیشنهاد نمی‌شود
+
+
+def build_feed(log):
+    items = []
+    for name, url in ESSAY_FEEDS:
+        r = get(url)
+        if not r:
+            continue
+        try:
+            items += [dict(i, site=name) for i in parse_feed(r.content)]
+        except ET.ParseError:
+            continue
+    random.shuffle(items)
+    tried = 0
+    for it in items:
+        if tried >= MAX_TRIES:
+            break
+        if len(it["summary"]) < 250:
+            continue
+        if is_dup(log, "url:" + it["link"], it["title"]):
+            continue
+        tried += 1
+        source = f"{it['title']}\n{it['site']}\n{it['summary']}"
+        tr = llm_json(SYSTEM_TR, "Source text:\n" + source)
+        if not faithful(tr, source):
+            continue
+        tag, subjects = pick_topic(source)
+        book = find_book(subjects, log) if subjects else None
+        return {"id": "url:" + it["link"], "src_title": it["title"],
+                "message": science_message(tr, tag, it["link"], book),
+                "image": None, "book": book["key"] if book else None,
+                "label": f"{it['site']} — {it['title'][:50]}"}
+    return None
+
+
+def build_science(log):
+    # ۶۰٪ مقالهٔ علمی PubMed، ۴۰٪ جستار؛ اگر یکی چیزی نداشت، دیگری
+    order = [build_pubmed, build_feed] if random.random() < 0.6 else [build_feed, build_pubmed]
+    for fn in order:
+        post = fn(log)
+        if post:
+            return post
+    return None
+
+
+BUILDERS = {"poem": build_poem, "quote": build_quote, "science": build_science}
+
+
+# ============================================================
+# ارسال
+# ============================================================
+def send(post):
+    api = f"https://api.telegram.org/bot{BOT_TOKEN}"
+    for attempt in range(3):
+        try:
+            if post.get("image") and len(post["message"]) <= 1024:
+                r = requests.post(
+                    api + "/sendPhoto",
+                    data={"chat_id": CHANNEL_ID, "caption": post["message"], "parse_mode": "HTML"},
+                    files={"photo": ("card.png", post["image"], "image/png")}, timeout=40)
+            else:
+                r = requests.post(
+                    api + "/sendMessage",
+                    data={"chat_id": CHANNEL_ID, "text": post["message"], "parse_mode": "HTML",
+                          "disable_web_page_preview": "true"}, timeout=20)
+            if r.status_code == 200:
+                return r.json()["result"]["message_id"]
+            print(f"[telegram] {r.status_code}: {r.text[:200]}")
+        except requests.RequestException as ex:
+            print(f"[network] {ex}")
+        time.sleep(3 * (attempt + 1))
+    return None
+
+
+def main():
+    if not DRY_RUN and not (BOT_TOKEN and CHANNEL_ID):
+        sys.exit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHANNEL_ID not set")
+    log = load_log()
+
+    pool, order = list(WEIGHTS), []
+    while pool:
+        k = random.choices(pool, weights=[WEIGHTS[x] for x in pool])[0]
+        order.append(k)
+        pool.remove(k)
+
+    for kind in order:
+        post = BUILDERS[kind](log)
+        if not post:
+            print(f"[skip] no new verified item for '{kind}'")
+            continue
+        if DRY_RUN:
+            print(post["message"])
+            print("[image]", "yes" if post.get("image") else "no")
+            return
+        mid = send(post)
+        if mid is None:
+            sys.exit(1)
+        log.append({"id": post["id"], "kind": kind, "src_title": post["src_title"],
+                    "book": post.get("book"), "message_id": mid,
+                    "date": datetime.now(timezone.utc).isoformat(timespec="minutes")})
+        save_log(log)
+        print(f"sent: {post['label']}")
+        return
+    print("no new verified content today; nothing sent")
+
+
+if __name__ == "__main__":
+    main()
