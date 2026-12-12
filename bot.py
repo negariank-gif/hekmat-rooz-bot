@@ -59,9 +59,18 @@ def get(url, **kw):
 def load_log():
     try:
         with open(LOG_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            raw = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         return []
+    if not isinstance(raw, list):
+        return []
+    log = []
+    for e in raw:
+        if isinstance(e, dict):
+            log.append(e)
+        elif isinstance(e, str):  # فرمت قدیمی لاگ: فقط رشته
+            log.append({"id": e, "src_title": e})
+    return log
 
 
 def save_log(log):
