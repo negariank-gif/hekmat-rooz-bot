@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-ربات لیبرو — نسخهٔ ۲
-۳۰٪ لیبرو شعر      : گنجور (شاعران ایرانی، کامل) + معنی کوتاه
-۳۰٪ یک جمله، یک نفس : جملهٔ کوتاه از کتاب‌ها (Wikiquote صفحهٔ خود کتاب‌ها / بخش Sourced)
-۴۰٪ لیبرو امروز     : مقالهٔ علمی (PubMed) و جستار (Aeon / Psyche)
+ربات لیبرو — نسخهٔ ۳
+۴۰٪ لیبرو شعر      : گنجور — حداقل ۴ بیت پشت‌سرهم + معنی کوتاه (شاعران کلاسیک؛ کمی شعر نو)
+۳۰٪ یک جمله، یک نفس : جملهٔ کوتاه از کتاب‌ها (Wikiquote) + نسخهٔ صوتی (فقط اگر تأییدشده باشد)
+۳۰٪ لیبرو امروز     : مقالهٔ علمی مثبت (PubMed) و جستار (Aeon / Psyche)
 قانون: تکراری، ناقص یا بدون منبع = ارسال نمی‌شود.
 """
 import os
@@ -33,12 +33,16 @@ DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
 LOG_FILE = "sent_log.json"
 CHANNEL_HANDLE = "@sanchobook"
-WEIGHTS = {"poem": 30, "quote": 30, "science": 40}
+BRAND_LINE = "لیبرو | کتاب و حال خوب"
+WEIGHTS = {"poem": 40, "quote": 30, "science": 30}
 MAX_TRIES = 8
-UA = {"User-Agent": "LiberoBot/2.0 (+https://t.me/sanchobook)"}
+UA = {"User-Agent": "LiberoBot/3.0 (+https://t.me/sanchobook)"}
 
-SEP = "┈┈┈┈┈┈┈┈┈┈"
-FOOTER = f"🤍 اگه خوشت اومد، برای دوستات بفرست\n📚 لیبرو درمانی | {CHANNEL_HANDLE}"
+# آیدی در خط جدا، تا تلگرام جای @ را در متن فارسی جابه‌جا نکند
+FOOTER = f"🤍 اگه خوشت اومد، برای دوستات بفرست\n{BRAND_LINE}\n{CHANNEL_HANDLE}"
+
+# اگر عکس‌ها مشکل داشتند، True را به False تغییر بده؛ پست‌ها بدون عکس می‌روند.
+CARDS_ENABLED = True
 
 esc = html.escape
 
@@ -96,33 +100,45 @@ def link(url, text="لینک منبع"):
     return f'<a href="{esc(url)}">{text}</a>'
 
 
+def fix_url(u):
+    """آدرس‌های فارسی را درصدی می‌کند (اگر از قبل درصدی بود، دست نمی‌زند)."""
+    return urllib.parse.quote(u, safe=":/%?=&#")
+
+
 def is_fa(s):
     return bool(re.search(r"[\u0600-\u06FF]", s))
+
+
+def blocks_join(blocks):
+    return "\n\n".join(b for b in blocks if b)
 
 
 # ============================================================
 # مدل زبانی (Claude یا Gemini) + بررسی وفاداری
 # ============================================================
-SYSTEM_TR = """You translate and condense source text into Persian for a Telegram channel about books and wellbeing.
+SYSTEM_TR = """You translate and condense source text into Persian for a Telegram channel about books, learning and living well.
 Strict rules:
 - Use ONLY information present in the source text. Never add facts, numbers, names, causes, advice or context of your own.
 - Keep every limitation or caveat the source states (e.g. observational, small sample).
-- Do not exaggerate. Do not give medical advice.
+- Do not exaggerate. Do not give medical advice. Never turn a negative or neutral finding into a positive one.
+- If the source is mainly about a disease, patients, a clinical treatment or a medical condition, reply {"skip": true}.
 - Write in Persian (Farsi): warm, simple, short sentences. Keep journal and publication names in Latin letters.
 - Reply with JSON only, no other text: {"title": str, "paragraphs": [str, str], "question": str}
-- "title": a short emotional or curiosity-driven hook (a contrast, a surprising fact, a human-feeling line), at most 12 words, built ONLY from facts stated in the source. Never exaggerate, never promise results, never use clickbait the source does not support.
+- "title": a short emotional or curiosity-driven hook (a contrast, a surprising fact, a human-feeling line), at most 12 words, built ONLY from facts stated in the source. Inviting words such as "how", "secret", "better" are allowed only when the source's findings truly justify them. Never exaggerate, never promise results.
 - Focus on ONE idea only.
 - "paragraphs": 1 or 2 paragraphs, each at most 3 short sentences.
 - "question": one short reflective question for the reader that states no facts.
 - If the source is too thin to summarize faithfully, reply {"skip": true}."""
 
 SYSTEM_QUOTE = """Translate the given English quotation into natural, faithful Persian (Farsi).
-Rules: translate only; add nothing, remove nothing, no explanation.
+Rules: translate only; add nothing, remove nothing, no explanation, do not add quotation marks.
 Reply with JSON only: {"persian": str}. If the quote cannot be translated faithfully on its own, reply {"skip": true}."""
 
-SYSTEM_POEM = """You are given a complete Persian poem. Write its plain meaning in Persian in 1 or 2 short sentences.
-Rules: say only what the poem itself says; no facts about the poet, no historical context, no moral of your own, no quotes from the poem.
-If the meaning is unclear to you, do not guess. Reply with JSON only: {"meaning": str} or {"skip": true}."""
+SYSTEM_POEM = """You are given several consecutive lines of classical or modern Persian poetry.
+1) Decide whether these lines form one self-contained thought that a reader can understand without the rest of the poem. Set "complete" to true or false.
+2) Write the plain meaning of these lines in Persian, in 1 or 2 short sentences: say only what the lines themselves say; no facts about the poet, no historical context, no moral of your own, do not quote the lines.
+If the meaning is unclear to you, do not guess: reply {"complete": false, "meaning": ""}.
+Reply with JSON only: {"complete": bool, "meaning": str}"""
 
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
@@ -221,13 +237,12 @@ def book_line(b):
 
 
 # ============================================================
-# باکس ۱ — «لیبرو شعر» (گنجور)
+# کارت تصویری (کرم / سرمه‌ای / طلایی)
 # ============================================================
-POET_NAMES = ["مولوی", "سعدی", "حافظ", "فردوسی", "خیام", "نظامی", "عطار", "سنایی", "پروین",
-              "باباطاهر", "رودکی", "ناصرخسرو", "صائب", "وحشی", "ابوسعید"]
-
 FONT_URL = "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf"
 FONT_PATH = "fonts/Vazirmatn-Regular.ttf"
+CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
+CARD_W, CARD_H = 1080, 1350
 
 
 def ensure_font():
@@ -242,16 +257,12 @@ def ensure_font():
     return None
 
 
-# اگر عکس‌ها مشکل داشتند، True را به False تغییر بده؛ پست‌ها بدون عکس می‌روند.
-CARDS_ENABLED = True
-
-
 def _text_tools(font_path):
     """
     ابزار رسم متن فارسی روی عکس.
-    - اگر Pillow موتور raqm داشت: خودش حروف را به هم می‌چسباند و جهت راست‌به‌چپ را درست می‌کند.
-      در این حالت نباید متن از قبل reshape/bidi شود، وگرنه متن برعکس دیده می‌شود.
-    - اگر نداشت: با reshape + bidi و موتور BASIC رسم می‌شود.
+    - اگر Pillow موتور raqm داشت: خودش حروف را می‌چسباند و راست‌به‌چپ می‌کند.
+      در این حالت نباید متن از قبل reshape/bidi شود، وگرنه برعکس دیده می‌شود.
+    - اگر نداشت: reshape + bidi و موتور BASIC.
     """
     from PIL import ImageFont, features
     if features.check("raqm"):
@@ -281,12 +292,8 @@ def _card_setup():
         return None
 
 
-CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
-CARD_W, CARD_H = 1080, 1350
-
-
-def render_card(couplets, poet, work):
-    """کارت تصویری شعر (کرم/سرمه‌ای/طلایی). اگر چیزی کم بود None → پست بدون عکس می‌رود."""
+def render_card(groups, poet, work):
+    """کارت شعر. groups = فهرست بیت‌ها (هر بیت: فهرست مصرع‌ها). اگر چیزی کم بود None."""
     tools = _card_setup()
     if not tools:
         return None
@@ -303,35 +310,35 @@ def render_card(couplets, poet, work):
             d.text((W / 2, y), prep(t), font=f, fill=fill, anchor="ma", **kw)
 
         lines = []
-        for c in couplets:
-            lines.extend(c)
+        for g in groups:
+            lines.extend(g)
             lines.append(None)
         lines.pop()
 
-        size = 64
+        size = 62
         while True:
             f = font(size)
-            lh, gap = int(size * 1.8), int(size * 0.8)
+            lh, gap = int(size * 1.75), int(size * 0.7)
             total = sum(lh if l else gap for l in lines)
             widest = max(tw(l, f) for l in lines if l)
-            if (total <= 720 and widest <= W - 200) or size <= 28:
+            if (total <= 760 and widest <= W - 180) or size <= 26:
                 break
             size -= 2
 
         put(110, "لیبرو", font(54), GOLD)
         d.line([(440, 215), (640, 215)], fill=GOLD, width=3)
-        y = 290 + max(0, (720 - total) // 2)
+        y = 270 + max(0, (760 - total) // 2)
         for l in lines:
             if l:
                 put(y, l, f, NAVY)
                 y += lh
             else:
                 y += gap
-        d.line([(440, 1040), (640, 1040)], fill=GOLD, width=3)
-        put(1075, poet, font(46), NAVY)
+        d.line([(440, 1060), (640, 1060)], fill=GOLD, width=3)
+        put(1090, poet, font(46), NAVY)
         if work:
-            put(1145, work[:60], font(30), GRAY)
-        d.text((W / 2, 1260), CHANNEL_HANDLE, font=font(36), fill=GOLD, anchor="ma")
+            put(1155, work[:60], font(30), GRAY)
+        d.text((W / 2, 1265), CHANNEL_HANDLE, font=font(36), fill=GOLD, anchor="ma")
         buf = io.BytesIO()
         img.save(buf, "PNG")
         return buf.getvalue()
@@ -341,7 +348,7 @@ def render_card(couplets, poet, work):
 
 
 def render_quote_card(fa_text, author, book):
-    """کارت تصویری جملهٔ کوتاه (همان تم). اگر چیزی کم بود None."""
+    """کارت جملهٔ کوتاه. اگر چیزی کم بود None."""
     tools = _card_setup()
     if not tools:
         return None
@@ -398,85 +405,187 @@ def render_quote_card(fa_text, author, book):
         return None
 
 
-def poet_ids():
+# ============================================================
+# باکس ۱ — «لیبرو شعر» (گنجور) — حداقل ۴ بیت
+# ============================================================
+CLASSIC_POETS = ["فردوسی", "سعدی", "حافظ", "نظامی", "سنایی", "پروین", "مولوی", "عطار", "جامی",
+                 "اوحدی", "ناصرخسرو", "وحشی", "صائب", "عراقی", "عینالقضات"]
+MODERN_POETS = ["نیما", "سپهری", "فروغ", "شاملو"]
+MODERN_SHARE = 0.10  # سهم شعر نو، کم
+
+
+def nz(s):
+    """حذف فاصله، نیم‌فاصله و اعراب برای مقایسهٔ نام‌ها."""
+    return re.sub(r"[\u200c\s\u064b-\u065f]", "", s or "")
+
+
+def poet_groups():
     r = get("https://api.ganjoor.net/api/ganjoor/poets")
-    ids = []
+    classic, modern = [], []
     if r:
         try:
             for p in r.json():
-                name = (p.get("name") or "") + " " + (p.get("nickname") or "")
-                if p.get("id") and any(n in name for n in POET_NAMES):
-                    ids.append(p["id"])
+                name = (p.get("name") or "").strip()
+                key = nz(name) + nz(p.get("nickname") or "")
+                if not (p.get("id") and name):
+                    continue
+                if any(nz(n) in key for n in CLASSIC_POETS):
+                    classic.append((p["id"], name))
+                elif any(nz(n) in key for n in MODERN_POETS):
+                    modern.append((p["id"], name))
         except (ValueError, AttributeError, TypeError):
             pass
-    return ids
+    return classic, modern
+
+
+def poet_tag(name):
+    if "مولوی" in name or "مولانا" in name:
+        return "مولانا"
+    return re.sub(r"\s+", "_", name.strip())
+
+
+def pick_window(beyts):
+    """حداقل ۴ بیت، حداکثر ۶ بیت پشت‌سرهم. کمتر از ۴ بیت → None."""
+    n = len(beyts)
+    if n < 4:
+        return None, None
+    if n <= 6:
+        return 0, beyts
+    k = random.randint(4, 6)
+    start = 0 if n <= 20 else random.randint(0, n - k)  # غزل از اول؛ منظومهٔ بلند از وسط
+    return start, beyts[start:start + k]
+
+
+def parse_classic(lines):
+    """lines = [(pos, text)]. فقط شعر دو مصرعی (راست/چپ). خروجی: فهرست بیت‌ها یا None."""
+    pos = [p for p, _ in lines]
+    if any(p not in (0, 1, None) for p in pos):
+        return None
+    if len(lines) % 2:
+        return None
+    if all(p is not None for p in pos):
+        if any(pos[i] != i % 2 for i in range(len(pos))):
+            return None
+    return [[lines[i][1], lines[i + 1][1]] for i in range(0, len(lines), 2)]
+
+
+def poem_valid_meaning(m):
+    if not isinstance(m, dict) or m.get("complete") is not True:
+        return None
+    meaning = m.get("meaning")
+    if isinstance(meaning, str) and is_fa(meaning) and 15 <= len(meaning) <= 400:
+        return meaning.strip()
+    return None
 
 
 def build_poem(log):
-    ids = poet_ids()
+    classic, modern = poet_groups()
+    if not classic and not modern:
+        print("[warn] poet list unavailable")
+        return None
     llm_calls = 0
-    for _ in range(60):
+    for _ in range(80):
+        use_modern = bool(modern) and (random.random() < MODERN_SHARE or not classic)
+        pid_poet, poet_name = random.choice(modern if use_modern else classic)
         time.sleep(0.2)
-        r = get("https://api.ganjoor.net/api/ganjoor/poem/random",
-                params={"poetId": random.choice(ids)} if ids else None)
+        r = get("https://api.ganjoor.net/api/ganjoor/poem/random", params={"poetId": pid_poet})
         if not r:
             continue
         try:
             p = r.json()
         except ValueError:
             continue
-        verses = [v.get("text", "").strip() for v in p.get("verses", []) if v.get("text")]
-        # فقط شعر کوتاه و کامل: تعداد مصرع‌ها زوج و حداکثر ۱۲
-        if not (2 <= len(verses) <= 12) or len(verses) % 2:
-            continue
+        lines = []
+        for v in p.get("verses") or []:
+            t = (v.get("text") or "").strip()
+            if t and v.get("versePosition") != 4:  # 4 = توضیح، نه شعر
+                lines.append((v.get("versePosition"), t))
         pid, full, url = p.get("id"), p.get("fullTitle", ""), p.get("fullUrl", "")
         if not (pid and full and url):
             continue
-        text = "\n".join(verses)
-        if is_dup(log, f"poem:{pid}", text):
+
+        if use_modern:
+            if not (4 <= len(lines) <= 14):
+                continue
+            groups = [[t for _, t in lines]]
+            start = 0
+        else:
+            beyts = parse_classic(lines)
+            if not beyts:
+                continue
+            start, window = pick_window(beyts)
+            if window is None:
+                continue
+            groups = window
+
+        text = "\n".join(l for g in groups for l in g)
+        item_id = f"poem:{pid}:{start}"
+        if is_dup(log, item_id, text):
             continue
         if llm_calls >= MAX_TRIES:
             return None
         llm_calls += 1
-        m = llm_json(SYSTEM_POEM, text)
-        meaning = m.get("meaning") if isinstance(m, dict) else None
-        if not (isinstance(meaning, str) and is_fa(meaning) and 15 <= len(meaning) <= 400):
+        meaning = poem_valid_meaning(llm_json(SYSTEM_POEM, text))
+        if not meaning:
             continue
+
         src = url if url.startswith("http") else "https://ganjoor.net" + url
         parts = [x.strip() for x in full.split("»")]
         poet, work = parts[0], " » ".join(parts[1:])
-        couplets = [verses[i:i + 2] for i in range(0, len(verses), 2)]
-        body = "\n\n".join("\n".join(esc(l) for l in c) for c in couplets)
-        who = f"— <b>{esc(poet)}</b>" + (f"\n<i>{esc(work)}</i>" if work else "")
-        msg = "\n\n".join([
-            "🎶 <b>لیبرو شعر</b>", SEP,
-            f"<blockquote>{body}</blockquote>", who, SEP,
-            f"🔎 <b>معنی کوتاه:</b> {esc(meaning)}",
-            "🔗 " + link(src), FOOTER, "#لیبرو_شعر",
-        ])
-        return {"id": f"poem:{pid}", "src_title": text, "message": msg,
-                "image": render_card(couplets, poet, work), "book": None,
-                "label": f"شعر — {poet}"}
+        body = "\n\n".join("\n".join(esc(l) for l in g) for g in groups) if not use_modern \
+            else "\n".join(esc(l) for l in groups[0])
+        who = f"— <b>{esc(poet)}</b>" + (f" | <i>{esc(work)}</i>" if work else "")
+        head = "🎶 <b>لیبرو شعر</b>"
+        tail = [who, f"🔎 <b>معنی کوتاه:</b> {esc(meaning)}", "🔗 " + link(src), FOOTER,
+                f"#{poet_tag(poet or poet_name)} #لیبرو_شعر"]
+        return {
+            "id": item_id, "src_title": text,
+            "message": blocks_join([head, f"<blockquote expandable>{body}</blockquote>"] + tail),
+            "caption_short": blocks_join([head] + tail),
+            "image": render_card(groups, poet, work), "book": None,
+            "label": f"شعر — {poet}",
+        }
     return None
 
 
 # ============================================================
-# باکس ۲ — «یک جمله، یک نفس» (جملهٔ کوتاه از کتاب‌ها، با منبع)
+# باکس ۲ — «یک جمله، یک نفس» (جملهٔ کوتاه از کتاب‌ها + نسخهٔ صوتی تأییدشده)
 # ============================================================
-# work  = صفحهٔ خود کتاب در Wikiquote (جمله‌ها از متن همان کتاب‌اند)
+# work    = صفحهٔ خود کتاب در Wikiquote (جمله‌ها از متن همان کتاب‌اند)
 # sourced = فقط بخش «Sourced» صفحهٔ نویسنده (نه Misattributed / Disputed)
+# audio   = لینک‌هایی که خودم بررسی کردم وجود دارند؛ اگر نبود، هیچ سطری نمی‌آید.
 QUOTE_SOURCES = [
-    {"page": "The Alchemist (novel)", "mode": "work", "author_fa": "پائولو کوئلیو", "book_fa": "کیمیاگر", "book": "The Alchemist"},
-    {"page": "The Little Prince", "mode": "work", "author_fa": "آنتوان دو سنت‌اگزوپری", "book_fa": "شازده کوچولو", "book": "The Little Prince"},
-    {"page": "The Old Man and the Sea", "mode": "work", "author_fa": "ارنست همینگوی", "book_fa": "پیرمرد و دریا", "book": "The Old Man and the Sea"},
-    {"page": "Crime and Punishment", "mode": "work", "author_fa": "فئودور داستایفسکی", "book_fa": "جنایت و مکافات", "book": "Crime and Punishment"},
-    {"page": "Man's Search for Meaning", "mode": "work", "author_fa": "ویکتور فرانکل", "book_fa": "انسان در جست‌وجوی معنا", "book": "Man's Search for Meaning"},
-    {"page": "Walden", "mode": "work", "author_fa": "هنری دیوید تورو", "book_fa": "والدن", "book": "Walden"},
-    {"page": "Meditations", "mode": "work", "author_fa": "مارکوس اورلیوس", "book_fa": "تأملات", "book": "Meditations"},
-    {"page": "Albert Einstein", "mode": "sourced", "author_fa": "آلبرت اینشتین", "book_fa": None, "book": None},
+    {"page": "The Alchemist (novel)", "mode": "work", "author_fa": "پائولو کوئلیو", "book_fa": "کیمیاگر",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/252969/کیمیاگر",
+               "فیدیبو": "https://fidibo.com/book/130899-کتاب-صوتی-کیمیاگر"}},
+    {"page": "The Little Prince", "mode": "work", "author_fa": "آنتوان دو سنت‌اگزوپری", "book_fa": "شازده کوچولو",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/241418/شازده-کوچولو",
+               "فیدیبو": "https://fidibo.com/book/178614-شازده-کوچولو"}},
+    {"page": "The Old Man and the Sea", "mode": "work", "author_fa": "ارنست همینگوی", "book_fa": "پیرمرد و دریا",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/76002/پیرمرد-و-دریا",
+               "فیدیبو": "https://fidibo.com/book/153895-کتاب-صوتی-پیرمرد-دریا"}},
+    {"page": "Crime and Punishment", "mode": "work", "author_fa": "فئودور داستایفسکی", "book_fa": "جنایت و مکافات",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/70036/جنایت-و-مکافات",
+               "فیدیبو": "https://fidibo.com/book/116872-کتاب-صوتی-جنایت-مکافات"}},
+    {"page": "Man's Search for Meaning", "mode": "work", "author_fa": "ویکتور فرانکل", "book_fa": "انسان در جست‌وجوی معنا",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/105935/انسان-در-جستجوی-معنا",
+               "فیدیبو": "https://fidibo.com/book/194028-انسان-در-جست-وجوی-معنا"}},
+    {"page": "Walden", "mode": "work", "author_fa": "هنری دیوید تورو", "book_fa": "والدن",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/229248/والدن",
+               "فیدیبو": "https://fidibo.com/book/180036-والدن"}},
+    {"page": "Meditations", "mode": "work", "author_fa": "مارکوس اورلیوس", "book_fa": "تأملات",
+     "audio": {"طاقچه": "https://taaghche.com/audiobook/98921/تأملات",
+               "فیدیبو": "https://fidibo.com/book/93652-کتاب-صوتی-تاملات"}},
+    {"page": "Albert Einstein", "mode": "sourced", "author_fa": "آلبرت اینشتین", "book_fa": None, "audio": None},
 ]
 
 BAD_SECTION = re.compile(r"about|misattributed|disputed|attributed|external|see also|references|notes", re.I)
+# جمله‌های گفت‌وگو (گفت، پاسخ داد...) و جمله‌های دارای گیومه، جملهٔ مستقل نیستند
+DIALOGUE = re.compile(r"\b(said|says|replied|answered|asked|told|whispered|cried|shouted|exclaimed|thought)\b", re.I)
+
+
+def usable_quote(q):
+    return not (re.search(r'["“”]', q) or DIALOGUE.search(q))
 
 
 def clean_wikitext(s):
@@ -505,9 +614,16 @@ def parse_wikiquote(wikitext, mode):
         if BAD_SECTION.search(section):
             continue
         q = clean_wikitext(line[2:])
-        if 40 <= len(q) <= 230 and not re.search(r"\[\[|\{\{|http|\|", q):
+        if 40 <= len(q) <= 230 and not re.search(r"\[\[|\{\{|http|\|", q) and usable_quote(q):
             quotes.append(q)
     return quotes
+
+
+def audio_line(audio):
+    if not audio:
+        return None
+    links = " | ".join(link(fix_url(u), name) for name, u in audio.items())
+    return f"🎧 نسخهٔ صوتی: {links}"
 
 
 def build_quote(log):
@@ -535,57 +651,84 @@ def build_quote(log):
             llm_calls += 1
             tr = llm_json(SYSTEM_QUOTE, q)
             fa = tr.get("persian") if isinstance(tr, dict) else None
-            if not (isinstance(fa, str) and is_fa(fa) and len(fa) <= 400 and numbers(fa) <= numbers(q)):
+            if not isinstance(fa, str):
+                continue
+            fa = re.sub(r'[«»"“”]', "", fa).strip()  # گیومهٔ اضافی نمی‌خواهیم
+            if not (is_fa(fa) and len(fa) <= 400 and numbers(fa) <= numbers(q)):
                 continue
             src_url = "https://en.wikiquote.org/wiki/" + urllib.parse.quote(s["page"].replace(" ", "_"), safe="_(),'")
-            blocks = ["💬 <b>یک جمله، یک نفس</b>", SEP,
-                      f"<blockquote>«{esc(fa)}»</blockquote>", SEP,
-                      f"— <b>{esc(s['author_fa'])}</b>"]
-            if s["book_fa"]:
-                blocks.append(f"📖 کتاب: «{esc(s['book_fa'])}»")
-            blocks += ["🔗 " + link(src_url), FOOTER, "#یک_جمله_یک_نفس"]
-            return {"id": qid, "src_title": q, "message": "\n\n".join(blocks),
-                    "image": render_quote_card(fa, s["author_fa"], s["book_fa"]),
-                    "book": None, "label": f"جمله — {s['author_fa']}"}
+            head = "💬 <b>یک جمله، یک نفس</b>"
+            tail = [f"— <b>{esc(s['author_fa'])}</b>"
+                    + (f" | «{esc(s['book_fa'])}»" if s["book_fa"] else "")]
+            extra = ["🔗 " + link(src_url)]
+            al = audio_line(s.get("audio"))
+            if al:
+                extra.append(al)
+            tail += ["\n".join(extra), FOOTER, "#یک_جمله_یک_نفس"]
+            return {
+                "id": qid, "src_title": q,
+                "message": blocks_join([head, f"<blockquote expandable>«{esc(fa)}»</blockquote>"] + tail),
+                "caption_short": blocks_join([head] + tail),
+                "image": render_quote_card(fa, s["author_fa"], s["book_fa"]),
+                "book": None, "label": f"جمله — {s['author_fa']}",
+            }
     return None
 
 
 # ============================================================
-# باکس ۳ — «لیبرو امروز» (PubMed + Aeon/Psyche)
+# باکس ۳ — «لیبرو امروز» (PubMed + Aeon/Psyche) — موضوع‌های مثبت و کتابی
 # ============================================================
 TOPICS = [
-    {"tag": "ذهن_و_بدن", "pm": '(walking OR "physical activity" OR exercise) AND (cognition OR brain OR mood)',
+    {"tag": "ذهن_و_بدن", "pm": '(walking OR "physical activity" OR exercise) AND (cognition OR brain OR mood OR wellbeing)',
      "kw": [r"walk", r"exercise", r"physical activity", r"movement"], "books": ["exercise", "neuroscience"]},
-    {"tag": "ذهن_آگاهی", "pm": '(mindfulness OR meditation) AND (brain OR stress OR wellbeing)',
+    {"tag": "ذهن_آگاهی", "pm": '(mindfulness OR meditation) AND (attention OR wellbeing OR stress)',
      "kw": [r"mindful", r"meditat", r"attention"], "books": ["mindfulness", "meditation"]},
-    {"tag": "کتاب_و_ذهن", "pm": '(reading OR bibliotherapy) AND (wellbeing OR "mental health" OR cognition)',
+    {"tag": "کتاب_و_ذهن", "pm": '(reading OR "book club" OR "reading for pleasure" OR bibliotherapy) AND (wellbeing OR cognition OR empathy)',
      "kw": [r"\breading\b", r"\bbooks?\b", r"literature", r"novel", r"librar"], "books": ["reading", "books and reading"]},
-    {"tag": "خواب", "pm": 'sleep AND (cognition OR mood OR memory)',
-     "kw": [r"sleep"], "books": ["sleep"]},
-    {"tag": "هوش_مصنوعی", "pm": '("artificial intelligence" OR "large language model") AND (reading OR creativity OR learning OR cognition)',
-     "kw": [r"\bai\b", r"artificial intelligence", r"chatgpt", r"machine"], "books": ["artificial intelligence"]},
-    {"tag": "حال_خوب", "pm": '(resilience OR gratitude OR "positive psychology") AND wellbeing',
-     "kw": [r"resilien", r"gratitude", r"happiness", r"wellbeing", r"meaning"], "books": ["happiness", "resilience"]},
-    {"tag": "نور_خورشید", "pm": '(sunlight OR "light exposure" OR "vitamin D") AND (mood OR sleep OR cognition)',
-     "kw": [r"sunlight", r"daylight", r"vitamin d"], "books": ["sleep", "psychology"]},
-    {"tag": "طبیعت", "pm": '("green space" OR "nature exposure" OR forest) AND (wellbeing OR "mental health")',
+    {"tag": "یادگیری", "pm": '("lifelong learning" OR "learning new skills" OR curiosity) AND (wellbeing OR cognition OR brain)',
+     "kw": [r"learning", r"curios", r"education"], "books": ["learning", "creativity"]},
+    {"tag": "شادی", "pm": '(happiness OR joy OR gratitude OR laughter OR kindness OR optimism) AND wellbeing',
+     "kw": [r"happiness", r"\bjoy", r"gratitude", r"laugh", r"kindness", r"optimis"], "books": ["happiness", "positive psychology"]},
+    {"tag": "هنر_و_ذهن", "pm": '(music OR painting OR dance OR singing OR "arts engagement") AND (wellbeing OR mood OR cognition)',
+     "kw": [r"music", r"\bart\b", r"painting", r"dance", r"singing"], "books": ["music", "art"]},
+    {"tag": "طبیعت", "pm": '("green space" OR "nature exposure" OR forest OR garden) AND (wellbeing OR mood)',
      "kw": [r"nature", r"forest", r"green space", r"garden"], "books": ["nature", "environmental science"]},
-    {"tag": "هوا_و_سلامت", "pm": '("air pollution" OR "air quality") AND (cognition OR "mental health" OR brain)',
-     "kw": [r"air pollution", r"air quality"], "books": ["environmental science", "health"]},
-    {"tag": "دریا", "pm": '("blue space" OR ocean OR "coastal") AND (wellbeing OR "mental health")',
+    {"tag": "دریا", "pm": '("blue space" OR ocean OR coastal OR "sea swimming") AND (wellbeing OR mood)',
      "kw": [r"ocean", r"\bsea\b", r"coast"], "books": ["ocean", "nature"]},
-    {"tag": "فناوری_و_ذهن", "pm": '("screen time" OR smartphone OR "social media") AND (wellbeing OR cognition OR attention)',
-     "kw": [r"smartphone", r"screen", r"social media", r"digital"], "books": ["technology", "psychology"]},
+    {"tag": "نور_خورشید", "pm": '(sunlight OR daylight OR "light exposure") AND (mood OR sleep OR alertness OR wellbeing)',
+     "kw": [r"sunlight", r"daylight"], "books": ["sleep", "psychology"]},
+    {"tag": "سفر", "pm": '(travel OR tourism OR holiday) AND (wellbeing OR happiness OR creativity)',
+     "kw": [r"travel", r"tourism", r"journey"], "books": ["travel", "adventure"]},
+    {"tag": "هوش_مصنوعی", "pm": '("artificial intelligence" OR "large language model" OR chatbot) AND (creativity OR learning OR wellbeing OR reading)',
+     "kw": [r"\bai\b", r"artificial intelligence", r"chatgpt", r"machine"], "books": ["artificial intelligence"]},
+    {"tag": "فناوری_و_ذهن", "pm": '(technology OR app OR "digital tool" OR "virtual reality") AND (wellbeing OR learning OR mood)',
+     "kw": [r"technology", r"digital", r"virtual reality", r"smartphone"], "books": ["technology", "psychology"]},
+    {"tag": "دوستی", "pm": '("social connection" OR friendship OR "shared reading" OR community) AND wellbeing',
+     "kw": [r"friend", r"social connection", r"community", r"belong"], "books": ["friendship", "psychology"]},
+    {"tag": "خواب", "pm": 'sleep AND (mood OR memory OR creativity OR wellbeing)',
+     "kw": [r"sleep"], "books": ["sleep"]},
 ]
+
+# عنوان‌هایی که بوی پزشکی و بیماری می‌دهند، به کانال کتاب نمی‌خورند
+MEDICAL = re.compile(
+    r"\b(cancer|tumou?r|prostate|patients?|disease|disorders?|syndrome|surgery|surgical|therapy|therapeutic|"
+    r"clinical|diagnos\w*|dementia|alzheimer\w*|diabetes|depress\w*|schizophreni\w*|psychosis|chronic|mortality|"
+    r"obesity|hypertension|cardio\w*|stroke|infection|covid\w*|pandemic|trial protocol)\b", re.I)
+
+PM_EXCLUDE = ("cancer[ti] OR tumor[ti] OR tumour[ti] OR prostate[ti] OR patients[ti] OR disease[ti] OR "
+              "disorder[ti] OR syndrome[ti] OR surgery[ti] OR therapy[ti] OR clinical[ti] OR dementia[ti] OR "
+              "diabetes[ti] OR depression[ti] OR schizophrenia[ti] OR covid[ti] OR mortality[ti] OR "
+              "stroke[ti] OR cardiovascular[ti]")
 
 NCBI = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 
 
-def pubmed_search(topic):
-    term = (f'({topic["pm"]}) AND hasabstract AND english[lang] AND '
-            '(Meta-Analysis[pt] OR "Randomized Controlled Trial"[pt] OR "Systematic Review"[pt])')
+def pubmed_search(topic, reldate):
+    term = (f'(({topic["pm"]}) AND hasabstract AND english[lang] AND '
+            '(Meta-Analysis[pt] OR "Randomized Controlled Trial"[pt] OR "Systematic Review"[pt] OR Review[pt]))'
+            f' NOT ({PM_EXCLUDE})')
     params = {"db": "pubmed", "term": term, "retmode": "json", "retmax": 25,
-              "datetype": "pdat", "reldate": 120, "sort": "pub_date"}
+              "datetype": "pdat", "reldate": reldate, "sort": "pub_date"}
     if NCBI_KEY:
         params["api_key"] = NCBI_KEY
     r = get(NCBI + "esearch.fcgi", params=params)
@@ -638,39 +781,49 @@ def parse_pubmed(xml_bytes):
 
 
 def science_message(tr, tag, src_url, book):
-    blocks = ["🧠 <b>لیبرو امروز</b>", f"<b>{esc(tr['title'])}</b>", SEP,
-              "\n\n".join(esc(p) for p in tr["paragraphs"]), SEP,
-              f"💡 <b>سؤال:</b> {esc(tr['question'])}"]
+    extra = []
     if book:
-        blocks.append(book_line(book))
-    blocks += ["🔗 " + link(src_url), FOOTER, f"#لیبرو_امروز #{tag}"]
-    return "\n\n".join(blocks)
+        extra.append(book_line(book))
+    extra.append("🔗 " + link(src_url))
+    return blocks_join([
+        "🧠 <b>لیبرو امروز</b>",
+        f"<b>{esc(tr['title'])}</b>",
+        "\n\n".join(esc(p) for p in tr["paragraphs"]),
+        f"💡 <b>سؤال:</b> {esc(tr['question'])}",
+        "\n".join(extra),
+        FOOTER,
+        f"#لیبرو_امروز #{tag}",
+    ])
 
 
 def build_pubmed(log):
     topics = TOPICS[:]
     random.shuffle(topics)
     tried = 0
-    for topic in topics[:6]:
-        arts = pubmed_search(topic)
-        random.shuffle(arts)
-        for a in arts:
-            if tried >= MAX_TRIES:
-                return None
-            if not (a["doi"] and a["journal"] and a["title"] and 400 <= len(a["abstract"]) <= 3500):
-                continue
-            if is_dup(log, "doi:" + a["doi"].lower(), a["title"]):
-                continue
-            tried += 1
-            source = f"{a['title']}\n{a['journal']} {a['year']}\n{a['abstract']}"
-            tr = llm_json(SYSTEM_TR, "Source text:\n" + source)
-            if not faithful(tr, source):
-                continue
-            book = find_book(topic["books"], log)
-            return {"id": "doi:" + a["doi"].lower(), "src_title": a["title"],
-                    "message": science_message(tr, topic["tag"], "https://doi.org/" + a["doi"], book),
-                    "image": None, "book": book["key"] if book else None,
-                    "label": f"مقاله — {a['title'][:50]}"}
+    for topic in topics[:5]:
+        # اول تازه‌ترین‌ها (۴ ماه)، بعد یک سال، بعد سه سال
+        for reldate in (120, 365, 1095):
+            arts = pubmed_search(topic, reldate)
+            random.shuffle(arts)
+            for a in arts:
+                if tried >= MAX_TRIES:
+                    return None
+                if not (a["doi"] and a["journal"] and a["title"] and 400 <= len(a["abstract"]) <= 3500):
+                    continue
+                if MEDICAL.search(a["title"]):
+                    continue
+                if is_dup(log, "doi:" + a["doi"].lower(), a["title"]):
+                    continue
+                tried += 1
+                source = f"{a['title']}\n{a['journal']} {a['year']}\n{a['abstract']}"
+                tr = llm_json(SYSTEM_TR, "Source text:\n" + source)
+                if not faithful(tr, source):
+                    continue
+                book = find_book(topic["books"], log)
+                return {"id": "doi:" + a["doi"].lower(), "src_title": a["title"],
+                        "message": science_message(tr, topic["tag"], "https://doi.org/" + a["doi"], book),
+                        "image": None, "book": book["key"] if book else None,
+                        "label": f"مقاله — {a['title'][:50]}"}
     return None
 
 
@@ -726,7 +879,7 @@ def build_feed(log):
     for it in items:
         if tried >= MAX_TRIES:
             break
-        if len(it["summary"]) < 250:
+        if len(it["summary"]) < 250 or MEDICAL.search(it["title"]):
             continue
         if is_dup(log, "url:" + it["link"], it["title"]):
             continue
@@ -762,17 +915,24 @@ BUILDERS = {"poem": build_poem, "quote": build_quote, "science": build_science}
 # ============================================================
 def send(post):
     api = f"https://api.telegram.org/bot{BOT_TOKEN}"
+    msg = post["message"]
+    caption = None
+    if post.get("image"):
+        for c in (msg, post.get("caption_short")):  # کپشن عکس حداکثر ۱۰۲۴ نویسه
+            if c and len(c) <= 1024:
+                caption = c
+                break
     for attempt in range(3):
         try:
-            if post.get("image") and len(post["message"]) <= 1024:
+            if post.get("image") and caption:
                 r = requests.post(
                     api + "/sendPhoto",
-                    data={"chat_id": CHANNEL_ID, "caption": post["message"], "parse_mode": "HTML"},
+                    data={"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "HTML"},
                     files={"photo": ("card.png", post["image"], "image/png")}, timeout=40)
             else:
                 r = requests.post(
                     api + "/sendMessage",
-                    data={"chat_id": CHANNEL_ID, "text": post["message"], "parse_mode": "HTML",
+                    data={"chat_id": CHANNEL_ID, "text": msg, "parse_mode": "HTML",
                           "disable_web_page_preview": "true"}, timeout=20)
             if r.status_code == 200:
                 return r.json()["result"]["message_id"]
