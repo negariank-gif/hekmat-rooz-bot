@@ -242,25 +242,65 @@ def ensure_font():
     return None
 
 
+# اگر عکس‌ها مشکل داشتند، True را به False تغییر بده؛ پست‌ها بدون عکس می‌روند.
+CARDS_ENABLED = True
+
+
+def _text_tools(font_path):
+    """
+    ابزار رسم متن فارسی روی عکس.
+    - اگر Pillow موتور raqm داشت: خودش حروف را به هم می‌چسباند و جهت راست‌به‌چپ را درست می‌کند.
+      در این حالت نباید متن از قبل reshape/bidi شود، وگرنه متن برعکس دیده می‌شود.
+    - اگر نداشت: با reshape + bidi و موتور BASIC رسم می‌شود.
+    """
+    from PIL import ImageFont, features
+    if features.check("raqm"):
+        def font(size):
+            return ImageFont.truetype(font_path, size, layout_engine=ImageFont.Layout.RAQM)
+        return font, (lambda t: t), {"direction": "rtl", "language": "fa"}
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+
+    def font(size):
+        return ImageFont.truetype(font_path, size, layout_engine=ImageFont.Layout.BASIC)
+    return font, (lambda t: get_display(arabic_reshaper.reshape(t))), {}
+
+
+def _card_setup():
+    if not CARDS_ENABLED:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+        font_path = ensure_font()
+        if not font_path:
+            return None
+        font, prep, kw = _text_tools(font_path)
+        return Image, ImageDraw, font, prep, kw
+    except Exception as ex:
+        print(f"[warn] card setup: {ex}")
+        return None
+
+
+CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
+CARD_W, CARD_H = 1080, 1350
+
+
 def render_card(couplets, poet, work):
-    """کارت تصویری (کرم/سرمه‌ای/طلایی). اگر چیزی کم بود None → پست بدون عکس می‌رود."""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-    except ImportError:
+    """کارت تصویری شعر (کرم/سرمه‌ای/طلایی). اگر چیزی کم بود None → پست بدون عکس می‌رود."""
+    tools = _card_setup()
+    if not tools:
         return None
-    font_path = ensure_font()
-    if not font_path:
-        return None
+    Image, ImageDraw, font, prep, kw = tools
     try:
-        W, H = 1080, 1350
-        CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
+        W, H = CARD_W, CARD_H
         img = Image.new("RGB", (W, H), CREAM)
         d = ImageDraw.Draw(img)
 
-        def shape(t):
-            return get_display(arabic_reshaper.reshape(t))
+        def tw(t, f):
+            return d.textlength(prep(t), font=f, **kw)
+
+        def put(y, t, f, fill):
+            d.text((W / 2, y), prep(t), font=f, fill=fill, anchor="ma", **kw)
 
         lines = []
         for c in couplets:
@@ -270,28 +310,28 @@ def render_card(couplets, poet, work):
 
         size = 64
         while True:
-            f = ImageFont.truetype(font_path, size)
+            f = font(size)
             lh, gap = int(size * 1.8), int(size * 0.8)
             total = sum(lh if l else gap for l in lines)
-            widest = max(d.textlength(shape(l), font=f) for l in lines if l)
+            widest = max(tw(l, f) for l in lines if l)
             if (total <= 720 and widest <= W - 200) or size <= 28:
                 break
             size -= 2
 
-        d.text((W / 2, 110), shape("لیبرو"), font=ImageFont.truetype(font_path, 54), fill=GOLD, anchor="ma")
+        put(110, "لیبرو", font(54), GOLD)
         d.line([(440, 215), (640, 215)], fill=GOLD, width=3)
         y = 290 + max(0, (720 - total) // 2)
         for l in lines:
             if l:
-                d.text((W / 2, y), shape(l), font=f, fill=NAVY, anchor="ma")
+                put(y, l, f, NAVY)
                 y += lh
             else:
                 y += gap
         d.line([(440, 1040), (640, 1040)], fill=GOLD, width=3)
-        d.text((W / 2, 1075), shape(poet), font=ImageFont.truetype(font_path, 46), fill=NAVY, anchor="ma")
+        put(1075, poet, font(46), NAVY)
         if work:
-            d.text((W / 2, 1145), shape(work[:60]), font=ImageFont.truetype(font_path, 30), fill=GRAY, anchor="ma")
-        d.text((W / 2, 1260), CHANNEL_HANDLE, font=ImageFont.truetype(font_path, 36), fill=GOLD, anchor="ma")
+            put(1145, work[:60], font(30), GRAY)
+        d.text((W / 2, 1260), CHANNEL_HANDLE, font=font(36), fill=GOLD, anchor="ma")
         buf = io.BytesIO()
         img.save(buf, "PNG")
         return buf.getvalue()
@@ -301,35 +341,32 @@ def render_card(couplets, poet, work):
 
 
 def render_quote_card(fa_text, author, book):
-    """کارت تصویری برای جملهٔ کوتاه (همان تم کرم/سرمه‌ای/طلایی). اگر چیزی کم بود None."""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-    except ImportError:
+    """کارت تصویری جملهٔ کوتاه (همان تم). اگر چیزی کم بود None."""
+    tools = _card_setup()
+    if not tools:
         return None
-    font_path = ensure_font()
-    if not font_path:
-        return None
+    Image, ImageDraw, font, prep, kw = tools
     try:
-        W, H = 1080, 1350
-        CREAM, NAVY, GOLD, GRAY = "#F6EFE2", "#1F2A44", "#B8923A", "#6B6F7B"
+        W, H = CARD_W, CARD_H
         img = Image.new("RGB", (W, H), CREAM)
         d = ImageDraw.Draw(img)
 
-        def shape(t):
-            return get_display(arabic_reshaper.reshape(t))
+        def tw(t, f):
+            return d.textlength(prep(t), font=f, **kw)
+
+        def put(y, t, f, fill):
+            d.text((W / 2, y), prep(t), font=f, fill=fill, anchor="ma", **kw)
 
         text = f"«{fa_text}»"
         max_w = W - 220
         size = 62
         while True:
-            f = ImageFont.truetype(font_path, size)
+            f = font(size)
             lh = int(size * 1.75)
             lines, cur = [], ""
             for w in text.split():
                 t = (cur + " " + w).strip()
-                if d.textlength(shape(t), font=f) <= max_w:
+                if tw(t, f) <= max_w:
                     cur = t
                 else:
                     if cur:
@@ -342,17 +379,17 @@ def render_quote_card(fa_text, author, book):
                 break
             size -= 2
 
-        d.text((W / 2, 110), shape("لیبرو"), font=ImageFont.truetype(font_path, 54), fill=GOLD, anchor="ma")
+        put(110, "لیبرو", font(54), GOLD)
         d.line([(440, 215), (640, 215)], fill=GOLD, width=3)
         y = 300 + max(0, (640 - total) // 2)
         for l in lines:
-            d.text((W / 2, y), shape(l), font=f, fill=NAVY, anchor="ma")
+            put(y, l, f, NAVY)
             y += lh
         d.line([(440, 1040), (640, 1040)], fill=GOLD, width=3)
-        d.text((W / 2, 1075), shape(author), font=ImageFont.truetype(font_path, 46), fill=NAVY, anchor="ma")
+        put(1075, author, font(46), NAVY)
         if book:
-            d.text((W / 2, 1145), shape("«" + book + "»"), font=ImageFont.truetype(font_path, 32), fill=GRAY, anchor="ma")
-        d.text((W / 2, 1260), CHANNEL_HANDLE, font=ImageFont.truetype(font_path, 36), fill=GOLD, anchor="ma")
+            put(1145, "«" + book + "»", font(32), GRAY)
+        d.text((W / 2, 1260), CHANNEL_HANDLE, font=font(36), fill=GOLD, anchor="ma")
         buf = io.BytesIO()
         img.save(buf, "PNG")
         return buf.getvalue()
@@ -502,10 +539,10 @@ def build_quote(log):
                 continue
             src_url = "https://en.wikiquote.org/wiki/" + urllib.parse.quote(s["page"].replace(" ", "_"), safe="_(),'")
             blocks = ["💬 <b>یک جمله، یک نفس</b>", SEP,
-                      f"<blockquote>«{esc(fa)}»</blockquote>\n<i>{esc(q)}</i>", SEP,
+                      f"<blockquote>«{esc(fa)}»</blockquote>", SEP,
                       f"— <b>{esc(s['author_fa'])}</b>"]
             if s["book_fa"]:
-                blocks.append(f"📖 کتاب: «{esc(s['book_fa'])}» ({esc(s['book'])})")
+                blocks.append(f"📖 کتاب: «{esc(s['book_fa'])}»")
             blocks += ["🔗 " + link(src_url), FOOTER, "#یک_جمله_یک_نفس"]
             return {"id": qid, "src_title": q, "message": "\n\n".join(blocks),
                     "image": render_quote_card(fa, s["author_fa"], s["book_fa"]),
